@@ -22,7 +22,7 @@ naming every program that holds it (and what it holds), with a button to close e
 delete. When nothing blocks the delete, it shows nothing. The window is in Arabic, right to left, and follows
 the system's dark or light mode.
 
-- Written in Rust on the Win32 API: one ~270 KB file, no runtime, looks up the holders in about half a second.
+- Written in Rust on the Win32 API: one ~370 KB file, no runtime, looks up the holders in about half a second.
 - Programs with a window are asked to close normally, so they can offer to save. Programs without one
   (a shell in a terminal, a dev server) are ended. Windows services are stopped. Explorer and Windows' own
   processes are never closed.
