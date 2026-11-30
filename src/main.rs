@@ -2,6 +2,7 @@
 
 mod actions;
 mod explorer;
+mod install;
 mod paint;
 mod scan;
 mod ui;
@@ -25,7 +26,19 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--check") if args.len() > 1 => check(&args[1..]),
         Some("--show") if args.len() > 1 => run(Some(args[1..].to_vec())),
-        _ => run(None),
+        Some("--install") => install::install(true),
+        Some("--uninstall") => install::uninstall(),
+        _ => {
+            // Opened by hand on a machine where it is not set up yet: offer to start with Windows.
+            // (Accepting starts the installed copy, which takes over the watching.)
+            if !install::is_installed() {
+                install::offer();
+                if install::is_installed() {
+                    return;
+                }
+            }
+            run(None)
+        }
     }
 }
 

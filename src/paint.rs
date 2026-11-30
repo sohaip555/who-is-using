@@ -4,6 +4,7 @@
 use std::cell::OnceCell;
 
 use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::BOOL;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -187,7 +188,7 @@ const LABEL: Font = Font { center: true, ..STRONG };
 fn format(f: Font) -> Option<IDWriteTextFormat> {
     unsafe {
         let dw = dwrite();
-        let family = if f.icon { w!("Segoe Fluent Icons") } else { w!("Segoe UI") };
+        let family = if f.icon { icon_family() } else { w!("Segoe UI") };
         let fmt = dw
             .CreateTextFormat(family, None, f.weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, f.size, w!("ar-LY"))
             .ok()?;
@@ -211,6 +212,26 @@ fn format(f: Font) -> Option<IDWriteTextFormat> {
         }
         Some(fmt)
     }
+}
+
+/// Windows 11's icon font, or the Windows 10 one (same icons, same codes) where it is missing.
+fn icon_family() -> PCWSTR {
+    thread_local! {
+        static FLUENT: OnceCell<bool> = const { OnceCell::new() };
+    }
+    let fluent = FLUENT.with(|f| {
+        *f.get_or_init(|| unsafe {
+            let mut fonts = None;
+            if dwrite().GetSystemFontCollection(&mut fonts, false).is_err() {
+                return false;
+            }
+            let Some(fonts) = fonts else { return false };
+            let mut index = 0u32;
+            let mut found = BOOL(0);
+            fonts.FindFamilyName(w!("Segoe Fluent Icons"), &mut index, &mut found).is_ok() && found.as_bool()
+        })
+    });
+    if fluent { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
 }
 
 /// Height of wrapped text in a box `width` wide.

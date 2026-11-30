@@ -15,7 +15,10 @@ continue the delete. When nothing blocks the delete, it shows nothing.
 - Testing: `who-is-using.exe --check <path>` prints who holds a path; `--show <path>` opens the window for it.
   `WIU_THEME=light` or `dark` forces a look.
 
-## Installed on Sohaip's machine (2026-11-30)
-- Runs from `%LOCALAPPDATA%\who-is-using\who-is-using.exe`, started with Windows by the `WhoIsUsing` value
-  under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
-- After a change: build release, stop the running copy, copy the new exe over it, start it again.
+## Installing
+- `who-is-using.exe --install` copies it to `%LOCALAPPDATA%\who-is-using\who-is-using.exe` and starts it with
+  Windows (the `WhoIsUsing` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+  `--uninstall` undoes both. Opening it by hand on a machine where it is not set up offers to install.
+- After a change on a machine that has it installed: build release, then run the new build with `--install`
+  (it stops the running copy and replaces it).
+- Releases: the release build is attached to a GitHub release (`gh release create vX.Y.Z target/release/who-is-using.exe`).
