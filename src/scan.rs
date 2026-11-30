@@ -33,6 +33,10 @@ pub struct Holder {
     pub name: String,
     pub detail: String,
     pub kind: Kind,
+    /// The program that started this one, when that helps tell it apart (e.g. "Claude", "PhpStorm").
+    pub origin: Option<String>,
+    /// The program's file, for its icon.
+    pub image: Option<String>,
 }
 
 impl Holder {
@@ -120,9 +124,10 @@ pub fn find_holders(targets: &[String]) -> Vec<Holder> {
     }
 
     let services = services_by_pid();
+    let parents = parents();
     let mut holders: Vec<Holder> = uses
         .into_iter()
-        .map(|(pid, u)| describe(pid, u.detail, &services))
+        .map(|(pid, u)| describe(pid, u.detail, &services, &parents))
         .collect();
 
     // Explorer keeps a watch on open folders that never blocks a delete; show it only when nothing else holds the target.
@@ -329,31 +334,78 @@ pub fn image_path(pid: u32) -> Option<String> {
     }
 }
 
-fn describe(pid: u32, detail: String, services: &HashMap<u32, (String, String)>) -> Holder {
+fn describe(
+    pid: u32,
+    detail: String,
+    services: &HashMap<u32, (String, String)>,
+    parents: &HashMap<u32, (u32, String)>,
+) -> Holder {
     let image = image_path(pid);
     let exe = image.as_deref().map(file_name).unwrap_or("").to_lowercase();
+    let base = |name: String, detail: String, kind: Kind| Holder {
+        pid,
+        name,
+        detail,
+        kind,
+        origin: None,
+        image: image.clone(),
+    };
 
     if let Some((key, display)) = services.get(&pid) {
-        return Holder { pid, name: format!("خدمة الويندوز: {display}"), detail, kind: Kind::Service(key.clone()) };
+        return base(format!("خدمة الويندوز: {display}"), detail, Kind::Service(key.clone()));
     }
     if exe == "explorer.exe" {
-        return Holder {
-            pid,
-            name: "مستكشف الويندوز".to_string(),
-            detail: "المجلد مفتوح في نافذة أو تبويب تاني. سكّره وعاود".to_string(),
-            kind: Kind::Explorer,
-        };
+        return base(
+            "مستكشف الويندوز".to_string(),
+            "المجلد مفتوح في نافذة أو تبويب تاني. سكّره وعاود".to_string(),
+            Kind::Explorer,
+        );
     }
-    let Some(image) = image else {
-        return Holder {
-            pid,
-            name: "الويندوز نفسه".to_string(),
-            detail: "برنامج من الويندوز ما ينسكرش من هنا".to_string(),
-            kind: Kind::System,
-        };
+    let Some(path) = image.clone() else {
+        return base("الويندوز نفسه".to_string(), "برنامج من الويندوز ما ينسكرش من هنا".to_string(), Kind::System);
     };
     let kind = if has_window(pid) { Kind::Window } else { Kind::Console };
-    Holder { pid, name: friendly_name(&image), detail, kind }
+    let mut h = base(friendly_name(&path), detail, kind);
+    h.origin = origin(pid, parents);
+    h
+}
+
+/// Every running process: its parent and its file name.
+fn parents() -> HashMap<u32, (u32, String)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut map = HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return map };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            map.insert(e.th32ProcessID, (e.th32ParentProcessID, from_wide(&e.szExeFile).to_lowercase()));
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+/// The program a shell or tool was opened from, skipping the shells in between
+/// (e.g. PowerShell started by cmd started by Claude gives "Claude").
+fn origin(pid: u32, parents: &HashMap<u32, (u32, String)>) -> Option<String> {
+    const IN_BETWEEN: [&str; 8] =
+        ["cmd.exe", "conhost.exe", "pwsh.exe", "powershell.exe", "bash.exe", "sh.exe", "wsl.exe", "openconsole.exe"];
+    const NOT_USEFUL: [&str; 5] = ["explorer.exe", "services.exe", "svchost.exe", "userinit.exe", "wininit.exe"];
+    let mut current = pid;
+    for _ in 0..6 {
+        let (parent, _) = parents.get(&current)?;
+        let (_, exe) = parents.get(parent)?;
+        if NOT_USEFUL.contains(&exe.as_str()) {
+            return None;
+        }
+        if !IN_BETWEEN.contains(&exe.as_str()) {
+            return image_path(*parent).map(|p| friendly_name(&p));
+        }
+        current = *parent;
+    }
+    None
 }
 
 /// The name people know a program by (from its file details), else its file name.

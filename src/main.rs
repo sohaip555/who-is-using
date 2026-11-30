@@ -2,6 +2,7 @@
 
 mod actions;
 mod explorer;
+mod paint;
 mod scan;
 mod ui;
 mod util;
@@ -36,7 +37,7 @@ fn check(paths: &[String]) {
     let started = std::time::Instant::now();
     let holders = scan::find_holders(paths);
     for h in &holders {
-        println!("{} [{}] {:?}: {}", h.name, h.pid, h.kind, h.detail);
+        println!("{} [{}] {:?}: {} (from {:?})", h.name, h.pid, h.kind, h.detail, h.origin);
     }
     println!("{} found in {} ms", holders.len(), started.elapsed().as_millis());
 }
@@ -55,6 +56,8 @@ fn run(paths: Option<Vec<String>>) {
             }
         }
 
+        // The window draws with COM-based graphics and reads program icons.
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         let instance = GetModuleHandleW(None).unwrap_or_default();
         let class = WNDCLASSW {
             lpfnWndProc: Some(message_proc),
