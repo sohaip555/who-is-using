@@ -1,21 +1,4 @@
-# مين فاتحه؟ · who-is-using
-
-<div dir="rtl">
-
-تمسح مجلد، والويندوز يقولك «Folder In Use» من غير ما يقول شنو البرنامج اللي فاتحه.
-«مين فاتحه؟» يقعد مستخبي، ولما الويندوز يرفض المسح يطلعلك نافذة فيها اسم كل برنامج فاتح الحاجة وشنو فاتح فيها،
-مع زر يسكّره ويكمّل المسح. لو ما في حتى مشكلة، ما يطلع شي.
-
-### التركيب
-1. نزّل `who-is-using.exe` من [آخر نسخة](../../releases/latest).
-2. افتحه. يسألك: «تبيه يشتغل وحده كل ما يفتح الويندوز؟» اضغط «نعم».
-3. لو ظهرت رسالة «Windows protected your PC»: اضغط «More info» ثم «Run anyway» (البرنامج مش موقّع).
-
-لإزالته: `who-is-using.exe --uninstall`
-
-</div>
-
----
+# who-is-using
 
 When Windows refuses to delete a file or folder because it is *in use*, **who-is-using** shows a small window
 naming every program that holds it (and what it holds), with a button to close each one and carry on with the
