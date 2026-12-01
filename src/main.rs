@@ -3,6 +3,7 @@
 mod actions;
 mod explorer;
 mod install;
+mod log;
 mod paint;
 mod scan;
 mod ui;
@@ -100,9 +101,17 @@ fn run(paths: Option<Vec<String>>) {
                 ui::investigate(0, Some(p));
             }
             None => {
-                // Windows appearing, hiding or closing anywhere (EVENT_OBJECT_DESTROY..EVENT_OBJECT_HIDE).
-                SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_window_event), 0, 0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                // Windows appearing, hiding or closing anywhere (EVENT_OBJECT_DESTROY..EVENT_OBJECT_HIDE),
+                // and windows getting their title, since Explorer can show its message before titling it.
+                let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                let shown = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_window_event), 0, 0, flags);
+                let named = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, None, Some(on_window_event), 0, 0, flags);
+                log::write(&format!(
+                    "started {} (watching: {}, titles: {})",
+                    env!("CARGO_PKG_VERSION"),
+                    !shown.is_invalid(),
+                    !named.is_invalid()
+                ));
             }
         }
 
@@ -127,15 +136,21 @@ unsafe extern "system" fn on_window_event(
         return;
     }
     let id = hwnd.0 as isize;
-    if event == EVENT_OBJECT_SHOW {
+    if event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_NAMECHANGE {
         if GetAncestor(hwnd, GA_ROOT) != hwnd || CURRENT_DIALOG.load(Ordering::SeqCst) == id {
             return;
         }
+        // A title change only counts on a window that is on screen (Explorer may title its message after showing it).
+        if event == EVENT_OBJECT_NAMECHANGE && !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
         if explorer::is_in_use_dialog(hwnd) {
+            let how = if event == EVENT_OBJECT_SHOW { "shown" } else { "titled after showing" };
+            log::write(&format!("in-use message {how}: \"{}\"", explorer::title(hwnd)));
             CURRENT_DIALOG.store(id, Ordering::SeqCst);
             ui::investigate(id, None);
         }
-    } else if CURRENT_DIALOG.load(Ordering::SeqCst) == id {
+    } else if event != EVENT_OBJECT_NAMECHANGE && CURRENT_DIALOG.load(Ordering::SeqCst) == id {
         // Explorer's message closed: our window has nothing left to say.
         CURRENT_DIALOG.store(0, Ordering::SeqCst);
         if ui::popup_dialog() == Some(id) {

@@ -83,6 +83,9 @@ pub fn investigate(dialog: isize, targets: Option<Vec<String>>) {
             }
         };
         let holders = if targets.is_empty() { Vec::new() } else { find_holders(&targets) };
+        if dialog != 0 {
+            crate::log::write(&format!("deleting {:?}: {} holder(s)", targets, holders.len()));
+        }
         post(WM_REPORT, Box::new(Report { dialog, targets, holders, folder, status: String::new(), cleared: false }));
     });
 }
@@ -100,6 +103,7 @@ pub fn on_message(msg: u32, lparam: LPARAM) -> bool {
     }
     let dialog_gone = report.dialog != 0 && unsafe { !IsWindow(HWND(report.dialog as *mut _)).as_bool() };
     if dialog_gone && msg == WM_REPORT {
+        crate::log::write("Explorer's message closed before the window could show");
         return true;
     }
     show(*report);
