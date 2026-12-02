@@ -29,13 +29,18 @@ fn wait_exit(pid: u32, ms: u32) -> bool {
 
 /// Asks the program to close the normal way, as if its X were pressed, so it can ask to save.
 fn close_window_program(h: &Holder) -> Result<(), String> {
-    for w in windows_of(h.pid) {
+    let visible = windows_of(h.pid, true);
+    let in_tray = visible.is_empty();
+    let windows = if in_tray { windows_of(h.pid, false) } else { visible };
+    for w in windows {
         unsafe {
             let _ = PostMessageW(w, WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
     if wait_exit(h.pid, 6000) {
         Ok(())
+    } else if in_tray {
+        Err(format!("{} شغّال في الخلفية. سكّره من أيقونته جنب الساعة وعاود", h.name))
     } else {
         Err(format!("{} ما تسكّرش. يمكن يسألك تحفظ حاجة، شوفه", h.name))
     }

@@ -59,9 +59,10 @@ fn dialog_elements(dialog: HWND) -> Vec<(String, bool, Option<IUIAutomationEleme
 /// The full paths of what Explorer was deleting when it showed `dialog`.
 pub fn targets(dialog: HWND) -> Vec<String> {
     let texts: Vec<String> = dialog_elements(dialog).into_iter().map(|(t, _, _)| t.trim().to_string()).collect();
+    // Explorer shows the name without its extension when extensions are hidden (Windows' default).
     let shown = |path: &str| {
         let name = file_name(path);
-        texts.iter().any(|t| t.eq_ignore_ascii_case(name))
+        texts.iter().any(|t| same_name(t, name))
     };
 
     let owner = unsafe { GetAncestor(dialog, GA_ROOTOWNER) };
@@ -82,18 +83,37 @@ pub fn targets(dialog: HWND) -> Vec<String> {
             return dedup(named);
         }
     }
-    // Deleting from the desktop: the desktop is not an Explorer window.
+    // Deleting from the desktop: the desktop is not an Explorer window, so look for the shown name there.
+    let names: Vec<&String> =
+        texts.iter().filter(|t| !t.is_empty() && !t.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])).collect();
     for desk in desktop_folders() {
-        for t in &texts {
-            if !t.is_empty() && !t.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-                let p = format!("{desk}\\{t}");
-                if std::path::Path::new(&p).exists() {
-                    return vec![p];
-                }
-            }
+        let Ok(entries) = std::fs::read_dir(&desk) else { continue };
+        let found: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                names.iter().any(|t| same_name(t, &name)).then(|| format!("{desk}\\{name}"))
+            })
+            .collect();
+        if !found.is_empty() {
+            return dedup(found);
         }
     }
     dedup(same_window)
+}
+
+/// Whether `shown` (a name in Explorer's message) is `name`, with or without its extension.
+fn same_name(shown: &str, name: &str) -> bool {
+    if shown.eq_ignore_ascii_case(name) || shown.to_lowercase() == name.to_lowercase() {
+        return true;
+    }
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => {
+            let stem = &name[..dot];
+            shown.eq_ignore_ascii_case(stem) || shown.to_lowercase() == stem.to_lowercase()
+        }
+        _ => false,
+    }
 }
 
 fn dedup(mut v: Vec<String>) -> Vec<String> {
@@ -102,11 +122,25 @@ fn dedup(mut v: Vec<String>) -> Vec<String> {
     v
 }
 
+/// The user's desktop (wherever it was moved, e.g. into OneDrive) and the desktop shared by all users.
 fn desktop_folders() -> Vec<String> {
     let mut v = Vec::new();
+    for id in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+        unsafe {
+            if let Ok(p) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) {
+                if let Ok(s) = p.to_string() {
+                    v.push(s);
+                }
+                CoTaskMemFree(Some(p.0 as *const _));
+            }
+        }
+    }
     for var in ["USERPROFILE", "OneDrive", "PUBLIC"] {
         if let Ok(base) = std::env::var(var) {
-            v.push(format!("{base}\\Desktop"));
+            let d = format!("{base}\\Desktop");
+            if !v.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
+                v.push(d);
+            }
         }
     }
     v
@@ -153,8 +187,8 @@ pub fn try_again(dialog: HWND) -> bool {
         .find(|(n, _, _)| {
             let n = n.replace('&', "").to_lowercase();
             n.contains("try again") || n.contains("إعادة المحاولة") || n.contains("حاول")
-        })
-        .or_else(|| buttons.first());
+        });
+    // Never press a button we are not sure of (it could be Skip or Cancel).
     let Some((_, _, Some(e))) = pick else { return false };
     unsafe {
         match e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {

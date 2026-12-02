@@ -205,12 +205,17 @@ fn scan_handles(targets: &[String], tails: &[String]) -> Vec<(u32, String)> {
             }
         }
 
+        let targets = std::sync::Arc::new(targets.to_vec());
+        let tails = std::sync::Arc::new(tails.to_vec());
         let found = parallel(&wanted, |chunk| {
             let current = GetCurrentProcess();
-            let mut path = vec![0u16; 1024];
+            let mut namer = Namer::new(targets.clone(), tails.clone());
             let mut hits = Vec::new();
             for (pid, handle) in chunk {
                 let Some(&process) = processes.get(pid) else { continue };
+                if stuck().lock().map(|s| s.contains(&(*pid, *handle))).unwrap_or(false) {
+                    continue;
+                }
                 let mut dup = HANDLE::default();
                 if DuplicateHandle(
                     HANDLE(process as *mut c_void),
@@ -225,26 +230,22 @@ fn scan_handles(targets: &[String], tails: &[String]) -> Vec<(u32, String)> {
                 {
                     continue;
                 }
-                // Only real disk files: asking a pipe for its name can hang forever.
-                if GetFileType(dup) == FILE_TYPE_DISK {
-                    // A cheap first look without the drive letter; the full name only for a possible match.
-                    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_NONE.0);
-                    let n = GetFinalPathNameByHandleW(dup, &mut path, flags) as usize;
-                    let near = n > 0 && n < path.len() && {
-                        let short = String::from_utf16_lossy(&path[..n]).to_lowercase();
-                        tails.iter().any(|t| t.is_empty() || inside(t, &short).is_some())
-                    };
-                    if near {
-                        let n = GetFinalPathNameByHandleW(dup, &mut path, FILE_NAME_NORMALIZED) as usize;
-                        if n > 0 && n < path.len() {
-                            let p = normalize(&String::from_utf16_lossy(&path[..n]));
-                            if targets.iter().any(|t| inside(t, &p).is_some()) {
-                                hits.push((*pid as u32, p));
-                            }
+                match namer.ask(dup.0 as isize) {
+                    Some(answer) => {
+                        if let Some(p) = answer {
+                            hits.push((*pid as u32, p));
                         }
+                        let _ = CloseHandle(dup);
+                    }
+                    None => {
+                        // Windows never answered for this handle: leave it (and its stuck helper) behind,
+                        // remember to skip it next time, and carry on with a fresh helper.
+                        if let Ok(mut s) = stuck().lock() {
+                            s.insert((*pid, *handle));
+                        }
+                        namer = Namer::new(targets.clone(), tails.clone());
                     }
                 }
-                let _ = CloseHandle(dup);
             }
             hits
         });
@@ -253,6 +254,66 @@ fn scan_handles(targets: &[String], tails: &[String]) -> Vec<(u32, String)> {
         }
         found
     }
+}
+
+/// Handles that once made Windows hang when asked for their name: (process, handle).
+fn stuck() -> &'static std::sync::Mutex<std::collections::HashSet<(usize, usize)>> {
+    static STUCK: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(usize, usize)>>> =
+        std::sync::OnceLock::new();
+    STUCK.get_or_init(Default::default)
+}
+
+/// Asks Windows for a handle's file name on a helper thread, so a handle that never answers
+/// (some pipes, a dead network share) cannot freeze the whole search.
+struct Namer {
+    ask: std::sync::mpsc::Sender<isize>,
+    answer: std::sync::mpsc::Receiver<Option<String>>,
+}
+
+impl Namer {
+    fn new(targets: std::sync::Arc<Vec<String>>, tails: std::sync::Arc<Vec<String>>) -> Namer {
+        let (ask, questions) = std::sync::mpsc::channel::<isize>();
+        let (reply, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut path = vec![0u16; 1024];
+            for h in questions {
+                let found = unsafe { matching_name(HANDLE(h as *mut c_void), &targets, &tails, &mut path) };
+                if reply.send(found).is_err() {
+                    break;
+                }
+            }
+        });
+        Namer { ask, answer }
+    }
+
+    /// The handle's full name when it is inside a target; `None` when Windows did not answer in time.
+    fn ask(&self, handle: isize) -> Option<Option<String>> {
+        self.ask.send(handle).ok()?;
+        self.answer.recv_timeout(std::time::Duration::from_millis(1500)).ok()
+    }
+}
+
+unsafe fn matching_name(dup: HANDLE, targets: &[String], tails: &[String], path: &mut [u16]) -> Option<String> {
+    // Only real disk files.
+    if GetFileType(dup) != FILE_TYPE_DISK {
+        return None;
+    }
+    // A cheap first look without the drive letter; the full name only for a possible match.
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_NONE.0);
+    let n = GetFinalPathNameByHandleW(dup, path, flags) as usize;
+    let near = n > 0 && n < path.len() && {
+        let short = String::from_utf16_lossy(&path[..n]).to_lowercase();
+        tails.iter().any(|t| t.is_empty() || inside(t, &short).is_some())
+    };
+    if !near {
+        return None;
+    }
+    let n = GetFinalPathNameByHandleW(dup, path, FILE_NAME_NORMALIZED) as usize;
+    if n == 0 || n >= path.len() {
+        return None;
+    }
+    let p = normalize(&String::from_utf16_lossy(&path[..n]));
+    targets.iter().any(|t| inside(t, &p).is_some()).then_some(p)
 }
 
 /// Runs `work` over `items` split across every processor core, and joins the results.
@@ -337,7 +398,7 @@ pub fn image_path(pid: u32) -> Option<String> {
 fn describe(
     pid: u32,
     detail: String,
-    services: &HashMap<u32, (String, String)>,
+    services: &HashMap<u32, (String, String, usize)>,
     parents: &HashMap<u32, (u32, String)>,
 ) -> Holder {
     let image = image_path(pid);
@@ -351,7 +412,15 @@ fn describe(
         image: image.clone(),
     };
 
-    if let Some((key, display)) = services.get(&pid) {
+    if let Some((key, display, count)) = services.get(&pid) {
+        if *count > 1 {
+            // Several services share this process: stopping "one" could stop the wrong one.
+            return base(
+                "خدمات الويندوز".to_string(),
+                "عدة خدمات من الويندوز مع بعض، ما ينسكروش من هنا".to_string(),
+                Kind::System,
+            );
+        }
         return base(format!("خدمة الويندوز: {display}"), detail, Kind::Service(key.clone()));
     }
     if exe == "explorer.exe" {
@@ -364,10 +433,29 @@ fn describe(
     let Some(path) = image.clone() else {
         return base("الويندوز نفسه".to_string(), "برنامج من الويندوز ما ينسكرش من هنا".to_string(), Kind::System);
     };
-    let kind = if has_window(pid) { Kind::Window } else { Kind::Console };
+    let visible = !windows_of(pid, true).is_empty();
+    let exe_name = file_name(&path).to_lowercase();
+    // A part of Windows working in the background (search, thumbnails, indexing): not ours to close.
+    // Shells and terminal tools from the Windows folder stay closable.
+    const USER_TOOLS: [&str; 6] = ["cmd.exe", "powershell.exe", "powershell_ise.exe", "wsl.exe", "bash.exe", "notepad.exe"];
+    if !visible && in_windows_folder(&path) && !USER_TOOLS.contains(&exe_name.as_str()) {
+        return base(
+            "الويندوز نفسه".to_string(),
+            "جزء من الويندوز شغّال في الخلفية، ما ينسكرش من هنا".to_string(),
+            Kind::System,
+        );
+    }
+    // A program with a window (even one hidden in the tray, like OneDrive or Teams) is asked to close,
+    // never ended by force; only window-less programs (a shell, a server) are ended.
+    let kind = if visible || !windows_of(pid, false).is_empty() { Kind::Window } else { Kind::Console };
     let mut h = base(friendly_name(&path), detail, kind);
     h.origin = origin(pid, parents);
     h
+}
+
+fn in_windows_folder(path: &str) -> bool {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    inside(&normalize(&root), &normalize(path)).is_some()
 }
 
 /// Every running process: its parent and its file name.
@@ -455,36 +543,45 @@ fn version_string(image: &str, key: &str) -> Option<String> {
     }
 }
 
-pub fn windows_of(pid: u32) -> Vec<HWND> {
+/// The program's own top-level windows: only those on screen, or also hidden ones (a program in the tray).
+pub fn windows_of(pid: u32, visible_only: bool) -> Vec<HWND> {
     struct Search {
         pid: u32,
+        visible_only: bool,
         found: Vec<HWND>,
     }
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let search = &mut *(lparam.0 as *mut Search);
         let mut owner = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut owner));
-        if owner == search.pid
-            && IsWindowVisible(hwnd).as_bool()
-            && GetWindow(hwnd, GW_OWNER).map(|o| o.is_invalid()).unwrap_or(true)
-        {
+        if owner != search.pid || !GetWindow(hwnd, GW_OWNER).map(|o| o.is_invalid()).unwrap_or(true) {
+            return TRUE;
+        }
+        if IsWindowVisible(hwnd).as_bool() {
             search.found.push(hwnd);
+        } else if !search.visible_only {
+            // Windows gives every program a few invisible helper windows (typing, input); those don't count.
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(hwnd, &mut class) as usize;
+            let class = String::from_utf16_lossy(&class[..n]);
+            if !matches!(class.as_str(), "IME" | "MSCTFIME UI" | "GDI+ Hook Window Class" | "ConsoleWindowClass")
+                && !class.starts_with("OleMainThreadWndClass")
+                && !class.starts_with("CicMarshalWndClass")
+            {
+                search.found.push(hwnd);
+            }
         }
         TRUE
     }
-    let mut search = Search { pid, found: Vec::new() };
+    let mut search = Search { pid, visible_only, found: Vec::new() };
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
     }
     search.found
 }
 
-fn has_window(pid: u32) -> bool {
-    !windows_of(pid).is_empty()
-}
-
 /// Running services by process: (key name, display name).
-fn services_by_pid() -> HashMap<u32, (String, String)> {
+fn services_by_pid() -> HashMap<u32, (String, String, usize)> {
     let mut map = HashMap::new();
     unsafe {
         let Ok(scm) = OpenSCManagerW(None, None, SC_MANAGER_ENUMERATE_SERVICE) else { return map };
@@ -521,12 +618,15 @@ fn services_by_pid() -> HashMap<u32, (String, String)> {
                 for s in items {
                     let pid = s.ServiceStatusProcess.dwProcessId;
                     if pid != 0 {
-                        map.entry(pid).or_insert_with(|| {
-                            (
-                                s.lpServiceName.to_string().unwrap_or_default(),
-                                s.lpDisplayName.to_string().unwrap_or_default(),
-                            )
-                        });
+                        map.entry(pid)
+                            .or_insert_with(|| {
+                                (
+                                    s.lpServiceName.to_string().unwrap_or_default(),
+                                    s.lpDisplayName.to_string().unwrap_or_default(),
+                                    0,
+                                )
+                            })
+                            .2 += 1;
                     }
                 }
             }

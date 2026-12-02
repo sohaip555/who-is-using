@@ -20,7 +20,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The Explorer message currently being handled.
-static CURRENT_DIALOG: AtomicIsize = AtomicIsize::new(0);
+pub static CURRENT_DIALOG: AtomicIsize = AtomicIsize::new(0);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,6 +37,10 @@ fn main() {
                 if install::is_installed() {
                     return;
                 }
+            } else if !install::is_installed_copy() {
+                // A newer download opened on a machine that has it: it replaces the installed copy.
+                install::install(true);
+                return;
             }
             run(None)
         }

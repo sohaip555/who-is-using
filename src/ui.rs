@@ -101,7 +101,10 @@ pub fn on_message(msg: u32, lparam: LPARAM) -> bool {
         close_popup();
         return true;
     }
-    let dialog_gone = report.dialog != 0 && unsafe { !IsWindow(HWND(report.dialog as *mut _)).as_bool() };
+    // Explorer's message was answered (closed, or hidden by Skip or Cancel) while we were looking.
+    let dialog_gone = report.dialog != 0
+        && (crate::CURRENT_DIALOG.load(Ordering::SeqCst) != report.dialog
+            || unsafe { !IsWindowVisible(HWND(report.dialog as *mut _)).as_bool() });
     if dialog_gone && msg == WM_REPORT {
         crate::log::write("Explorer's message closed before the window could show");
         return true;
@@ -210,6 +213,10 @@ fn show(report: Report) {
         p.report = report_take(&report);
         p.busy = false;
         p.icons.clear();
+        // The old buttons point at the old list; they come back with the next paint.
+        p.buttons.clear();
+        p.hover = None;
+        p.pressed = None;
         Some(p.hwnd)
     });
     if let Some(hwnd) = updated {
@@ -496,14 +503,13 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
         WM_KEYDOWN => {
             match VIRTUAL_KEY(wparam.0 as u16) {
                 VK_ESCAPE => user_closed(hwnd),
+                // Enter only dismisses: a key meant for Explorer's own message must never close programs.
                 VK_RETURN => {
-                    let first = POPUP.with(|cell| {
-                        cell.borrow().as_ref().filter(|p| !p.busy).and_then(|p| {
-                            p.buttons.iter().map(|b| b.id).find(|&id| id == ID_ALL || id == ID_CANCEL)
-                        })
+                    let cancel = POPUP.with(|cell| {
+                        cell.borrow().as_ref().filter(|p| !p.busy).map(|p| p.buttons.iter().any(|b| b.id == ID_CANCEL))
                     });
-                    if let Some(id) = first {
-                        activate(hwnd, id);
+                    if cancel == Some(true) {
+                        user_closed(hwnd);
                     }
                 }
                 _ => {}
