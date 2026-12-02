@@ -18,7 +18,8 @@ the system's dark or light mode.
    `%LOCALAPPDATA%\who-is-using` and runs at sign-in for the current user only (no administrator rights).
 3. The build is not code-signed, so SmartScreen may warn: **More info → Run anyway**.
 
-Remove it with `who-is-using.exe --uninstall`.
+Remove it from **Settings → Apps → Installed apps** (*who-is-using*), or with `who-is-using.exe --uninstall`.
+To update, download the new `who-is-using.exe` and open it: it replaces the installed copy.
 
 ## Limits
 
